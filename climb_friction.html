@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Climbing Friction Heatmap + Precipitation</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <!-- Leaflet (mapa) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif; margin: 24px; }
+    h1 { margin: 0 0 12px 0; }
+    fieldset { border: 1px solid #e5e5e5; border-radius: 8px; padding: 10px 12px; }
+    legend { padding: 0 6px; color: #444; }
+    #controls { display: grid; grid-template-columns: 1fr; gap: 12px; margin-bottom: 12px; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    #coords { min-width: 320px; padding: 6px 8px; }
+    input[type="number"] { width: 90px; padding: 6px 8px; }
+    input[type="date"] { padding: 6px 8px; }
+    button { padding: 8px 12px; cursor: pointer; }
+    #status { color:#444; }
+    #error  { color:#b00020; }
+    #chart { width: 100%; height: 560px; border: 1px solid #eee; border-radius: 12px; box-shadow: 0 1px 4px rgba(0,0,0,.06); margin-bottom: 16px; }
+
+    /* Mapa */
+    #map { height: 300px; border: 1px solid #e5e5e5; border-radius: 8px; }
+
+    /* Tabela */
+    .table-wrap { overflow: auto; border: 1px solid #eee; border-radius: 8px; margin-bottom: 24px; }
+    table { border-collapse: collapse; width: 100%; font-size: 14px; }
+    thead th { position: sticky; top: 0; background: #fafafa; text-align: left; padding: 10px; border-bottom: 1px solid #e5e5e5; }
+    tbody td { padding: 8px 10px; border-bottom: 1px solid #f0f0f0; vertical-align: top; }
+    tbody tr:nth-child(even) td { background: #fcfcfc; }
+    .num { text-align: right; }
+
+    #apiurl { margin: 8px 0; }
+    #rawjson { white-space: pre-wrap; background: #f7f7f7; padding: 12px; border-radius: 6px; font-size: 12px; border: 1px solid #ddd; }
+    .muted { color:#666; }
+
+    /* display_name do Nominatim */
+    #place { margin: 6px 0 0 0; }
+  </style>
+  <!-- Scripts -->
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+</head>
+<body>
+  <h1>Climbing Friction Heatmap</h1>
+
+  <div id="controls">
+    <fieldset>
+      <legend>Location & Hour Filter</legend>
+
+      <!-- Mapa para selecionar a localização -->
+      <div id="map" aria-label="Click on the map to select location"></div>
+
+      <div class="row" style="margin-top:10px;">
+        <label>Coords (lat,lon):
+          <input id="coords" type="text" readonly />
+        </label>
+        <label>Start hour:
+          <input id="startHour" type="number" min="0" max="23" value="0" />
+        </label>
+        <label>End hour:
+          <input id="endHour" type="number" min="0" max="23" value="23" />
+        </label>
+        <span class="muted">Timezone: America/Vancouver</span>
+      </div>
+
+      <!-- display_name do Nominatim -->
+      <div id="place" class="muted">Location name: (waiting)</div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Time Range Mode</legend>
+      <div class="row">
+        <label><input type="radio" name="mode" value="forecast" checked /> Forecast days</label>
+        <input id="forecastDays" type="number" min="1" max="16" value="16" />
+        <label><input type="radio" name="mode" value="daterange" /> Date range</label>
+        <label>Start:
+          <input id="startDate" type="date" />
+        </label>
+        <label>End:
+          <input id="endDate" type="date" />
+        </label>
+      </div>
+    </fieldset>
+
+    <div class="row">
+      <button id="loadBtn">Load</button>
+      <span id="status"></span>
+      <span id="error" role="alert"></span>
+    </div>
+  </div>
+
+  <div id="chart"></div>
+
+<section id="friction-criteria" style="margin:16px 0 24px 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;">
+  <h2 style="margin:0 0 8px 0;">Friction Quality Criteria</h2>
+  <p style="margin:0 0 8px 0;">
+    Friction quality is determined by <strong>temperature (°C)</strong> and the
+    <strong>difference between temperature and dew point</strong> (<strong>Δ = T − Td</strong>).
+    A larger Δ means drier air and typically better skin friction.
+  </p>
+  <p style="margin:0 0 8px 0; color:#444;">
+    <strong>Dew Point (Td)</strong> is the temperature at which the air becomes saturated and water vapor begins to condense
+    into liquid (dew). When the air temperature is close to the dew point, humidity is high and surfaces feel damp or slick.
+    A larger gap between temperature and dew point (high Δ) means lower humidity, drier air, and generally better friction
+    for climbing.
+  </p>
+  <ul style="margin:0 0 0 18px;">
+    <li style="margin:6px 0;">
+      <strong>Excellent</strong>
+      <ul style="margin:6px 0 0 18px;">
+        <li>Temperature ≤ 15&nbsp;°C and Δ ≥ 12&nbsp;°C, <em>or</em></li>
+        <li>Temperature ≤ 5&nbsp;°C and Δ ≥ 10&nbsp;°C</li>
+      </ul>
+    </li>
+    <li style="margin:6px 0;">
+      <strong>Good</strong>
+      <ul style="margin:6px 0 0 18px;">
+        <li>Temperature ≤ 20&nbsp;°C</li>
+        <li>Δ ≥ 10&nbsp;°C</li>
+      </ul>
+    </li>
+    <li style="margin:6px 0;">
+      <strong>Fair</strong>
+      <ul style="margin:6px 0 0 18px;">
+        <li>Δ ≥ 7&nbsp;°C</li>
+      </ul>
+    </li>
+    <li style="margin:6px 0;"><strong>Poor</strong></li>
+    <li style="margin:6px 0;"><strong>Good (very cold; numb fingers possible)</strong> — Temp ≤ −5&nbsp;°C</li>
+    <li style="margin:6px 0;"><strong>Poor (hot)</strong> — Temp ≥ 28&nbsp;°C</li>
+    <li style="margin:6px 0;"><strong>Probable Rain</strong> — <em>Precipitation probability ≥ 20%</em> and precip &lt; 1.0&nbsp;mm/h (overrides friction grades)</li>
+    <li style="margin:6px 0;"><strong>Rain</strong> — Precipitation ≥ 1.0 mm/h (overrides others)</li>
+    <li style="margin:6px 0;"><strong>Strong Rain</strong> — Precipitation ≥ 3.0 mm/h (overrides Rain)</li>
+  </ul>
+  <p style="margin:10px 0 0 0; color:#666;">
+    Override priority: <strong>Strong Rain</strong> &gt; <strong>Rain</strong> &gt; <strong>Probable Rain</strong> &gt; other friction grades.
+    Tune thresholds to your rock type, skin, and preferences.
+  </p>
+</section>
+
+
+  <!-- Tabela -->
+  <h2>Hour-by-hour data</h2>
+  <div class="table-wrap">
+    <table id="datatable">
+      <thead>
+        <tr>
+          <th>Time (local)</th>
+          <th class="num">Temperature (°C)</th>
+          <th class="num">Dew Point (°C)</th>
+          <th class="num">Δ (°C)</th>
+          <th class="num">RH (%)</th>
+          <th class="num">Precip (mm/h)</th>
+          <th class="num">Precip (mL/m²/h)</th>
+          <th>Grade</th>
+          <th>Reason</th>
+        </tr>
+      </thead>
+      <tbody id="datatable-body">
+        <tr><td colspan="9" style="color:#666;padding:12px;">Waiting for data…</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2>Raw JSON from API</h2>
+  <p id="apiurl" class="muted">URL: (waiting)</p>
+  <pre id="rawjson">Waiting for data…</pre>
+
+  <script>
+    const statusEl = document.getElementById('status');
+    const errorEl  = document.getElementById('error');
+    const rawJsonEl = document.getElementById('rawjson');
+    const tableBody = document.getElementById('datatable-body');
+    const apiUrlEl = document.getElementById('apiurl');
+    const placeEl = document.getElementById('place');
+
+    function setStatus(msg){ statusEl.textContent = msg || ''; }
+    function setError(msg){ errorEl.textContent = msg || ''; }
+
+    // ========= MAPA (Leaflet) =========
+    const DEFAULT_LAT = 49.910252;
+    const DEFAULT_LON = -123.155880;
+
+    const map = L.map('map', { maxZoom: 19 }).setView([DEFAULT_LAT, DEFAULT_LON], 19);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors',
+      maxZoom: 19
+    }).addTo(map);
+
+    let marker = L.marker([DEFAULT_LAT, DEFAULT_LON], { draggable: false }).addTo(map);
+
+    function setCoords(lat, lon) {
+      document.getElementById('coords').value = `${lat.toFixed(6)},${lon.toFixed(6)}`;
+    }
+    setCoords(DEFAULT_LAT, DEFAULT_LON);
+
+    async function updatePlaceLabel(lat, lon) {
+      placeEl.textContent = 'Location name: fetching…';
+      try {
+        const name = await fetchDisplayName(lat, lon);
+        placeEl.textContent = 'Location name: ' + name;
+      } catch (e) {
+        placeEl.textContent = 'Location name: (error fetching)';
+      }
+    }
+    updatePlaceLabel(DEFAULT_LAT, DEFAULT_LON);
+
+    // >>> Ao clicar no mapa, recarrega automaticamente <<<
+    map.on('click', async (e) => {
+      const { lat, lng } = e.latlng;
+      marker.setLatLng(e.latlng);
+      setCoords(lat, lng);
+      setStatus('Loading for clicked location…');
+      setError('');
+      await handleLoad(); // recarrega heatmap/tabela imediatamente
+    });
+
+    // ========= LÓGICA DE FRICÇÃO =========
+    function frictionGrade(tempC, dewC, precipMm, precipProbPct) {
+      if (precipMm >= 3.0) return "Strong Rain";
+      if (precipMm >= 1.0) return "Rain";
+      if (precipProbPct >= 15) return "Probable Rain"; // (>= 15%)
+      const delta = tempC - dewC;
+      if (tempC <= -5) return "Good (very cold; numb fingers possible)";
+      if (tempC >= 28) return "Poor (hot)";
+      if ((tempC <= 15 && delta >= 12) || (tempC <= 5 && delta >= 10)) return "Excellent";
+      if (tempC <= 20 && delta >= 10) return "Good";
+      if (delta >= 7) return "Fair";
+      return "Poor";
+    }
+
+    function gradeReason(tempC, dewC, precipMm, precipProbPct) {
+      if (precipMm >= 3.0) return `Precip ${precipMm.toFixed(2)} mm/h → Strong Rain`;
+      if (precipMm >= 1.0) return `Precip ${precipMm.toFixed(2)} mm/h → Rain`;
+      if (precipProbPct >= 15) return `Precip probability ${Math.round(precipProbPct)}% ≥ 15% → Probable Rain`;
+      const delta = tempC - dewC;
+      if (tempC <= -5) return `Temp ≤ -5 → Good (very cold; numb fingers possible)`;
+      if (tempC >= 28) return `Temp ≥ 28 → Poor (hot)`;
+      if ((tempC <= 15 && delta >= 12) || (tempC <= 5 && delta >= 10))
+        return `Temp ${tempC.toFixed(1)} & Δ=${delta.toFixed(1)} → Excellent`;
+      if (tempC <= 20 && delta >= 10) return `Temp ≤ 20 & Δ ≥ 10 → Good`;
+      if (delta >= 7) return `Δ=${delta.toFixed(1)} ≥ 7 → Fair`;
+      return `Δ=${delta.toFixed(1)} < 7 → Poor`;
+    }
+
+    const grades = [
+      "Excellent","Good","Fair","Poor",
+      "Good (very cold; numb fingers possible)","Poor (hot)",
+      "Probable Rain","Rain","Strong Rain"
+    ];
+    const gradeColor = {
+      "Excellent":"#2ca02c",
+      "Good":"#1f77b4",
+      "Fair":"#ff7f0e",
+      "Poor":"#d62728",
+      "Good (very cold; numb fingers possible)":"#6baed6",
+      "Poor (hot)":"#fb6a4a",
+      "Probable Rain":"#999999",
+      "Rain":"#5C5C5C",
+      "Strong Rain":"#000000"
+    };
+    const gradeIndex = Object.fromEntries(grades.map((g,i)=>[g,i]));
+
+    function weekdayName(dateStr) {
+      const d = new Date(dateStr + "T00:00:00");
+      return d.toLocaleDateString('en-CA', { weekday: 'long' });
+    }
+
+    function isWeekendName(name){
+      return name === 'Saturday' || name === 'Sunday';
+    }
+
+    // ========= API OPEN-METEO =========
+    function buildOpenMeteoUrl(lat, lon, mode) {
+      const url = new URL('https://api.open-meteo.com/v1/forecast');
+      url.searchParams.set('latitude', lat.toFixed(6));
+      url.searchParams.set('longitude', lon.toFixed(6));
+      // inclui precipitation_probability
+      url.searchParams.set('hourly', 'temperature_2m,dew_point_2m,relative_humidity_2m,precipitation,precipitation_probability');
+      url.searchParams.set('timezone', 'America/Vancouver');
+      if (mode.type === 'forecast') {
+        url.searchParams.set('forecast_days', String(mode.days));
+      } else {
+        url.searchParams.set('start_date', mode.start);
+        url.searchParams.set('end_date', mode.end);
+      }
+      return url;
+    }
+
+    async function fetchOpenMeteo(lat, lon, mode) {
+      const url = buildOpenMeteoUrl(lat, lon, mode);
+      apiUrlEl.innerHTML = `URL: <a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`;
+      setStatus('Fetching…');
+      const res = await fetch(url.toString());
+      if (!res.ok) throw new Error('Open-Meteo HTTP ' + res.status);
+      return res.json();
+    }
+
+    // Reverse geocoding Nominatim (retorna apenas display_name)
+    async function fetchDisplayName(lat, lon) {
+      const url = new URL('https://nominatim.openstreetmap.org/reverse');
+      url.searchParams.set('format', 'json');
+      url.searchParams.set('lat', String(lat));
+      url.searchParams.set('lon', String(lon));
+      const resp = await fetch(url.toString(), { headers: { 'Accept': 'application/json' } });
+      if (!resp.ok) throw new Error('Nominatim HTTP ' + resp.status);
+      const j = await resp.json();
+      return j?.display_name || '(no name)';
+    }
+
+    // ========= PROCESSAMENTO DOS PONTOS =========
+    function buildPoints(json, startHour, endHour) {
+      const times = json?.hourly?.time || [];
+      const temps = json?.hourly?.temperature_2m || [];
+      const dews  = json?.hourly?.dew_point_2m || [];
+      const rhs   = json?.hourly?.relative_humidity_2m || [];
+      const precs = json?.hourly?.precipitation || [];
+      const pprob = json?.hourly?.precipitation_probability || [];
+      const n = Math.min(times.length, temps.length, dews.length, rhs.length, precs.length, pprob.length || times.length);
+      const pts = [];
+      for (let i = 0; i < n; i++) {
+        const [dateStr, hm] = String(times[i]).split('T');
+        if (!dateStr || !hm) continue;
+        const hour = parseInt(hm.split(':')[0], 10);
+        if (hour < startHour || hour > endHour) continue;
+        const t = Number(temps[i]);
+        const d = Number(dews[i]);
+        const rh = Number(rhs[i]);
+        const precipMm = Number(precs[i] || 0); // mm/h
+        const precipProb = Number(pprob?.[i] ?? 0); // %
+        const precipMl = precipMm * 1000; // mL/m²/h
+        const delta = t - d;
+        const grade = frictionGrade(t, d, precipMm, precipProb);
+        const reason = gradeReason(t, d, precipMm, precipProb);
+        pts.push({
+          date: dateStr, day: weekdayName(dateStr), hour,
+          grade, reason, temp: t, dew: d, delta, rh,
+          precipMm, precipMl, precipProb
+        });
+      }
+      return pts;
+    }
+
+    // ========= RENDER TABELA =========
+    function renderTable(points) {
+      const rows = [...points].sort((a,b) => (a.date + String(a.hour).padStart(2,'0')).localeCompare(b.date + String(b.hour).padStart(2,'0')));
+      if (rows.length === 0) {
+        tableBody.innerHTML = `<tr><td colspan="9" style="color:#666;padding:12px;">No data for the selected window.</td></tr>`;
+        return;
+      }
+      tableBody.innerHTML = rows.map(p => {
+        const hh = String(p.hour).padStart(2,'0');
+        const time = `${p.date} ${hh}:00<br><span class="muted">${p.day}</span>`;
+        return `<tr>
+          <td>${time}</td>
+          <td class="num">${p.temp.toFixed(1)}</td>
+          <td class="num">${p.dew.toFixed(1)}</td>
+          <td class="num">${p.delta.toFixed(1)}</td>
+          <td class="num">${p.rh.toFixed(0)}</td>
+          <td class="num">${p.precipMm.toFixed(2)}</td>
+          <td class="num">${p.precipMl.toFixed(0)}</td>
+          <td>${p.grade}</td>
+          <td>${p.reason}${(p.precipProb!=null)?` (Prob: ${Math.round(p.precipProb)}%)`:''}</td>
+        </tr>`;
+      }).join('');
+    }
+
+    // ========= RENDER HEATMAP (ECharts) =========
+    function renderHeatmap(points) {
+      const container = document.getElementById('chart');
+      const chart = echarts.init(container);
+
+      const dates = [...new Set(points.map(p => p.date))].sort();
+      const daysMap = {};
+      for (const p of points) daysMap[p.date] = p.day;
+
+      const hours = [...new Set(points.map(p => p.hour))].sort((a,b)=>a-b).map(h => h.toString().padStart(2,'0'));
+      const dayLabels = dates.map(d => `${d}\n${daysMap[d]}`);
+
+      const dayIdx  = Object.fromEntries(dayLabels.map((d,i)=>[d,i]));
+      const hourIdx = Object.fromEntries(hours.map((h,i)=>[h,i]));
+
+      const data = [];
+      for (const p of points) {
+        const label = `${p.date}\n${p.day}`;
+        const d = dayIdx[label];
+        const h = hourIdx[p.hour.toString().padStart(2,'0')];
+        const v = gradeIndex[p.grade];
+
+        if (d != null && h != null && v != null) {
+          const isNight = (p.hour >= 22) || (p.hour <= 8);
+
+          const item = {
+            value: [h, d, v],
+            temp: p.temp,
+            dew: p.dew,
+            rh: p.rh,
+            precipMm: p.precipMm,
+            precipMl: p.precipMl,
+            precipProb: p.precipProb,
+            grade: p.grade,
+            reason: p.reason
+          };
+
+          if (isNight) {
+            // MODO NOTURNO: sem rótulo (não mostrar temperatura na célula)
+            item.label = { show: false };
+
+            // >>>>>> IMPORTANTE: deixe colorido à noite se for chuva OU provável chuva
+            const isWetish = (p.grade === 'Rain' || p.grade === 'Strong Rain' || p.grade === 'Probable Rain');
+            if (!isWetish) {
+              // Branco apenas para condições secas
+              item.itemStyle = { color: '#ffffff', borderColor: '#cccccc', borderWidth: 1 };
+            }
+          }
+
+          data.push(item);
+        }
+      }
+
+      // ==== Destaque de fins de semana ====
+      const weekendRows = dayLabels
+        .map((lbl, i) => ({ i, day: lbl.split('\n')[1] }))
+        .filter(o => isWeekendName(o.day))
+        .map(o => o.i);
+
+      const xStart = hours[0] + ":00";
+      const xEnd   = hours[hours.length - 1] + ":00";
+      const weekendMarkAreas = weekendRows.map(i => ([
+        { yAxis: dayLabels[i], xAxis: xStart },
+        { yAxis: dayLabels[i], xAxis: xEnd }
+      ]));
+
+      chart.setOption({
+        tooltip: {
+          position: 'top',
+          formatter: (param) => {
+            const [hIdx, dIdx, gi] = param.data.value;
+            const hour = hours[hIdx] + ":00";
+            const label = dayLabels[dIdx].replace('\n',' ');
+            const temp = Number(param.data.temp).toFixed(1);
+            const dew  = Number(param.data.dew).toFixed(1);
+            const rh   = Number(param.data.rh).toFixed(0);
+            const delta = (param.data.temp - param.data.dew).toFixed(2);
+            const grade = grades[gi];
+            const reason = param.data.reason || '';
+            const pm = Number(param.data.precipMm || 0).toFixed(2);
+            const pml = Number(param.data.precipMl || 0).toFixed(0);
+            const pp = (param.data.precipProb != null && isFinite(param.data.precipProb)) ? `${Math.round(param.data.precipProb)}%` : '—';
+            return `${label} ${hour}<br/>
+                    <b>${grade}</b><br/>
+                    Temp: ${temp} °C · Dew point: ${dew} °C<br/>
+                    Δ: ${delta} · RH: ${rh}%<br/>
+                    Precip: ${pm} mm/h (${pml} mL/m²/h) · Prob: ${pp}<br/>
+                    <span style="color:#555">Reason: ${reason}</span>`;
+          }
+        },
+        grid: { left: 120, right: 24, top: 80, bottom: 60 },
+        xAxis: { type: 'category', data: hours.map(h => h + ":00"), axisLabel: { margin: 10 } },
+        yAxis: {
+          type: 'category',
+          data: dayLabels,
+          axisLabel: {
+            margin: 12,
+            formatter: (value) => {
+              const wk = value.split('\n')[1];
+              if (isWeekendName(wk)) return '{wk|' + value + '}';
+              return value;
+            },
+            rich: { wk: { fontWeight: 700, color: '#222' } }
+          },
+          inverse: true
+        },
+        visualMap: {
+          type: 'piecewise',
+          orient: 'horizontal',
+          top: 25, left: 'center',
+          categories: grades,
+          inRange: { color: grades.map(g => gradeColor[g] || '#999') },
+          pieces: grades.map((g,i)=>({ value:i, label:g })),
+          textStyle: { fontSize: 20 }
+        },
+        series: [{
+          type: 'heatmap',
+          data,
+          progressive: 0,
+          itemStyle: { borderWidth: 1, borderColor: '#ccc' },
+          label: {
+            show: true,
+            formatter: (p) => `${Math.round(p.data.temp)}°`,
+            fontSize: 12,
+            fontWeight: 700,
+            color: '#fff',
+            textBorderColor: 'rgba(0,0,0,0.35)',
+            textBorderWidth: 2,
+            textShadowBlur: 2,
+            textShadowColor: 'rgba(0,0,0,0.25)'
+          },
+          emphasis: { 
+            itemStyle: { shadowBlur: 4, shadowColor: 'rgba(0,0,0,0.35)' },
+            label: { fontSize: 13 }
+          },
+          markArea: {
+            silent: true,
+            itemStyle: { color: 'rgba(255, 215, 0, 0.12)' }, // amarelo suave translúcido
+            data: weekendMarkAreas
+          }
+        }]
+      });
+
+      window.addEventListener('resize', () => chart.resize());
+      setStatus(`Rendered ${data.length} cells`);
+    }
+
+    // ========= UI: modo de datas =========
+    function getModeFromUI() {
+      const mode = document.querySelector('input[name="mode"]:checked')?.value || 'forecast';
+      if (mode === 'forecast') {
+        const days = parseInt(document.getElementById('forecastDays').value, 10);
+        if (Number.isNaN(days) || days < 1 || days > 16) {
+          throw new Error('Forecast days must be between 1 and 16.');
+        }
+        return { type: 'forecast', days };
+      } else {
+        const start = document.getElementById('startDate').value;
+        const end   = document.getElementById('endDate').value;
+        if (!start || !end) throw new Error('Please pick start and end dates.');
+        if (start > end) throw new Error('start_date must be ≤ end_date.');
+        return { type: 'daterange', start, end };
+      }
+    }
+
+    // ========= HANDLER PRINCIPAL =========
+    async function handleLoad() {
+      setError(''); setStatus('Reading coords…');
+      try {
+        const [latStr, lonStr] = document.getElementById('coords').value.split(',');
+        const lat = parseFloat(latStr), lon = parseFloat(lonStr);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) throw new Error('Invalid coordinates.');
+
+        // Atualiza nome do local
+        await updatePlaceLabel(lat, lon);
+
+        // 1) Janela de horas
+        const startHour = parseInt(document.getElementById('startHour').value, 10);
+        const endHour   = parseInt(document.getElementById('endHour').value, 10);
+        if (Number.isNaN(startHour) || Number.isNaN(endHour) || startHour < 0 || endHour > 23 || startHour > endHour) {
+          throw new Error('Invalid hour window (0–23, start ≤ end).');
+        }
+
+        // 2) Modo de datas
+        const mode = getModeFromUI();
+
+        // 3) Meteo
+        const json = await fetchOpenMeteo(lat, lon, mode);
+        rawJsonEl.textContent = JSON.stringify(json, null, 2);
+
+        const points = buildPoints(json, startHour, endHour);
+        renderHeatmap(points);
+        renderTable(points);
+        setStatus('Done');
+      } catch (e) {
+        setError(e.message || 'Unexpected error');
+        tableBody.innerHTML = `<tr><td colspan="9" style="color:#b00020;padding:12px;">${e.message || 'Error'}</td></tr>`;
+      }
+    }
+
+    document.getElementById('loadBtn').addEventListener('click', handleLoad);
+
+    // Auto-load with defaults
+    (async () => {
+      try {
+        await handleLoad();
+      } catch {}
+    })();
+  </script>
+</body>
+</html>
